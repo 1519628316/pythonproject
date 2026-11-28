@@ -7,10 +7,11 @@
 from abc import ABC, abstractmethod
 from typing import TypeVar, Optional
 import logging
+import colorlog
 
-from knowledge.processor.import_process.config import ImportConfig, get_config
-from knowledge.processor.import_process.exceptions import ImportProcessError
-from knowledge.utils.task_util import add_running_task, add_done_task
+from processor.import_processor.import_config import ImportConfig, get_config
+from processor.import_processor.exceptions import ImportProcessError
+# from utils.task_util import add_running_task, add_done_task
 
 T = TypeVar("T")  # 泛型状态类型
 
@@ -119,8 +120,21 @@ def setup_logging(level: int = logging.INFO):
     Args:
         level: 日志级别
     """
-    logging.basicConfig(
-        level=level,
-        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-        datefmt='%Y-%m-%d %H:%M:%S'
+    root_logger = logging.getLogger()
+    root_logger.handlers.clear()
+    root_logger.setLevel(level)
+
+    color_formatter = colorlog.ColoredFormatter(
+        fmt="%(log_color)s%(asctime)s - %(name)s - %(levelname)s - %(message)s%(reset)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+        log_colors={
+            'DEBUG': 'cyan',
+            'INFO': 'green',
+            'WARNING': 'yellow',
+            'ERROR': 'red',
+            'CRITICAL': 'red,bg_white',
+        }
     )
+    stream_handler = logging.StreamHandler()
+    stream_handler.setFormatter(color_formatter)
+    root_logger.addHandler(stream_handler)

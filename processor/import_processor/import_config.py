@@ -25,6 +25,7 @@ class ImportConfig:
     item_name_chunk_size: int = 2500  # 商品名识别时使用的切片内容长度
 
     image_extensions: Set[str] = field(
+        # lambda是匿名函数的意思，这的意思是定义了一个匿名函数，返回的值就是后面的值
         default_factory=lambda: {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp"}
     )
 
