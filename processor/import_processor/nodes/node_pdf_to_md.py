@@ -1,4 +1,5 @@
 import shutil
+import subprocess
 import time
 import zipfile
 from pathlib import Path
@@ -88,8 +89,10 @@ class NodePDFToMD(BaseNode):
         """
 
         # 1. 从MinerU服务器获取上传连接
+        base=mineru_config.base_url.rstrip("/")
+
         token = mineru_config.api_token
-        url = mineru_config.base_url
+        url = f"{mineru_config.base_url}/file-urls/batch"
 
         header = {
             "content-type": "application/json",
@@ -186,16 +189,8 @@ class NodePDFToMD(BaseNode):
         """
         # 1、下载ZIP包
         self.logger.info(f"【ZIP下载】开始下载ZIP包：{zip_url} ...")
-        response = requests.get(zip_url)
-
-        # 对响应结果进行校验
-        if response.status_code != 200:
-            raise RuntimeError(f"【ZIP下载】ZIP包下载失败：状态码：{response.status_code}，响应结果：{response}")
-
-        # 拼接ZIP包保存路径并保存
         zip_save_path = output_dir_obj / f"{pdf_stem}_result.zip"
-        with open(zip_save_path, "wb") as f:
-            f.write(response.content)
+        self._download_zip(zip_url, zip_save_path)
         self.logger.info(f"【ZIP下载】ZIP包下载成功：保存路径：{zip_save_path}")
 
         # 2. 如果目标文件夹已存在，先删除（确保环境干净）
@@ -220,3 +215,30 @@ class NodePDFToMD(BaseNode):
         self.logger.info(f"【MD重命名】重命名成功，文件名：{pdf_stem}.md")
 
         return str(new_md_path.absolute())
+
+    def _download_zip(self, zip_url: str, zip_save_path: Path):
+        """先用 requests，SSL 失败则改用系统 curl（macOS/浏览器同套 TLS）。"""
+        try:
+            response = requests.get(zip_url, timeout=60, stream=True)
+            if response.status_code != 200:
+                raise PdfConversionError(
+                    f"【ZIP下载】HTTP失败，状态码：{response.status_code}，响应：{response.text[:200]}"
+                )
+            with open(zip_save_path, "wb") as f:
+                for chunk in response.iter_content(chunk_size=256 * 1024):
+                    if chunk:
+                        f.write(chunk)
+            return
+        except requests.exceptions.SSLError as e:
+            self.logger.warning(f"【ZIP下载】requests SSL 失败，改用 curl：{e}")
+
+        zip_save_path.parent.mkdir(parents=True, exist_ok=True)
+        completed = subprocess.run(
+            ["curl", "-fsSL", "--max-time", "120", "-o", str(zip_save_path), zip_url],
+            capture_output=True,
+            text=True,
+        )
+        if completed.returncode != 0 or not zip_save_path.exists() or zip_save_path.stat().st_size == 0:
+            raise PdfConversionError(
+                f"【ZIP下载】curl 也失败，returncode={completed.returncode}，stderr={completed.stderr}"
+            )
