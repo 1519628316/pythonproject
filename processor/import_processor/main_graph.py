@@ -106,7 +106,7 @@ if __name__ == "__main__":
     # 启动日志
     setup_logging()
     init_state={
-        "import_file_path":r"/Users/a/project/论文/straps_net/Straps_net/ADMMESINet.pdf",
+        "import_file_path":r"/Users/a/Desktop/我的简历 (1).pdf",
         "file_dir":"/Users/a/project/mycode/PythonProject/resource"
     }
     workflow = KBImportWorkflow(init_state)

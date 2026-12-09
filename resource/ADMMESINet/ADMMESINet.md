@@ -49,7 +49,7 @@ $$
 where $\tilde { \pmb { \varepsilon } } = \pmb { \varepsilon } \pmb { \Phi } ^ { \top } \in \mathbb { R } ^ { N _ { c } \times K }$ . The final brain source $S$ was obtained by inversely mapping the TBFs, $\mathrm { i } . \mathrm { e } . , S = \tilde { S } \Phi$ . For simplicity, the remainder of the paper will use X and S to replace $\tilde { X }$ and ${ \tilde { S } } .$ The estimated source $\hat { S }$ is given by
 
 $$
-\hat {\boldsymbol {S}} = \arg \min _ {\mathbf {S}} f (\boldsymbol {X} - \boldsymbol {L} \boldsymbol {S}) + h (\boldsymbol {S})\tag{3}
+\hat {\boldsymbol {S}} = \arg \min _ {\boldsymbol {S}} f (\boldsymbol {X} - \boldsymbol {L} \boldsymbol {S}) + h (\boldsymbol {S})\tag{3}
 $$
 
 where $f \left( \cdot \right)$ is the residual fitting term. $h \left( S \right)$ is the regularization term, representing a prior constraint. Typically, model-driven ESI methods iteratively optimize the cost function in Eq. (3) to obtain cortical sources, requiring numerous iterations for each EEG trial and hindering real-time ESI calculations. Moreover, setting the hyperparameters in the cost function is not a trivial task.

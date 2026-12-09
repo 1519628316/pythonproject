@@ -45,6 +45,6 @@ class NodeEntry(BaseNode):
             raise ValidationError(f"该文件后缀格式{import_file_path_obj.suffix}不支持")
 
         # 获取上传文件的标题，更新到state中，后续有用
-        state["file_title"]=import_file_path_obj.name
+        state["file_title"]=import_file_path_obj.stem
 
         return state
