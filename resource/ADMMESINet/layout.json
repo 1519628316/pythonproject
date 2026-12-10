@@ -7331,7 +7331,7 @@
                                         323
                                     ],
                                     "type": "interline_equation",
-                                    "content": "\\hat {\\boldsymbol {S}} = \\arg \\min _ {\\boldsymbol {S}} f (\\boldsymbol {X} - \\boldsymbol {L} \\boldsymbol {S}) + h (\\boldsymbol {S})\\tag{3}",
+                                    "content": "\\hat {\\boldsymbol {S}} = \\arg \\min _ {\\mathbf {S}} f (\\boldsymbol {X} - \\boldsymbol {L} \\boldsymbol {S}) + h (\\boldsymbol {S})\\tag{3}",
                                     "image_path": "11a6cb64f174898b1e7e1079eefd95c1b76908ee5386ae4da02136b378f7fbf9.jpg"
                                 }
                             ]
@@ -10423,7 +10423,7 @@
                                         323
                                     ],
                                     "type": "interline_equation",
-                                    "content": "\\hat {\\boldsymbol {S}} = \\arg \\min _ {\\boldsymbol {S}} f (\\boldsymbol {X} - \\boldsymbol {L} \\boldsymbol {S}) + h (\\boldsymbol {S})\\tag{3}",
+                                    "content": "\\hat {\\boldsymbol {S}} = \\arg \\min _ {\\mathbf {S}} f (\\boldsymbol {X} - \\boldsymbol {L} \\boldsymbol {S}) + h (\\boldsymbol {S})\\tag{3}",
                                     "image_path": "11a6cb64f174898b1e7e1079eefd95c1b76908ee5386ae4da02136b378f7fbf9.jpg"
                                 }
                             ]
