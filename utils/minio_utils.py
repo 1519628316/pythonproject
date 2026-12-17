@@ -1,6 +1,5 @@
 # 针对于minio的util类 - 获取minio的客户端
 import json
-from email import policy
 
 from minio import Minio
 
@@ -35,5 +34,7 @@ except Exception as e:
 
 def get_minio_client():
     return minio_client
+
+
 
 

@@ -136,16 +136,22 @@ class KBQueryWorkflow:
 if __name__ == "__main__":
 
     # 定义初始状态
-    init_state = { "original_query": "如何使用万用表测量电压？"}
+    init_state = { "original_query": "admmESINet是什么东西？",
+                   "session_id": 1,
+                   }
+
+
 
     workflow = KBQueryWorkflow()
+
+    # 打印编译后的图结构
+    logger.info(workflow.compile().get_graph().draw_ascii())
+
     # final_state = workflow.run(init_state)
     # logger.info(final_state)
     # 流式输出
     for chunk in workflow.run(init_state, stream=True):
         logger.warning(chunk)
 
-    # 打印编译后的图结构
-    logger.info(workflow.compile().get_graph().draw_ascii())
 
 

@@ -17,9 +17,9 @@ class NodeSearchEmbedding(NodeBase):
          :param state: 工作流状态对象
          :return: 更新后的状态对象
          """
-
-         # TODO
          logger.info(f"【{self.name}】节点逻辑")
+
+
 
          # return state
          return {"embedding_chunks":  []}
