@@ -9,7 +9,7 @@ from processor.query_processor.base import NodeBase
 from processor.query_processor.state import QueryGraphState
 from tool.logger import logger
 from utils.embedding_utils import generate_embeddings
-from utils.milvus_utils import get_milvus_client, create_hybird_search_requests, hybrid_search
+from utils.milvus_utils import get_milvus_client, create_hybrid_search_requests, hybrid_search
 from utils.mongo_history_utils import get_recent_messages, save_chat_message, update_message_item_names
 from config.llm_config import lm_config
 from processor.prompt.item_name_confirm import ITEM_NAME_EXTRACT_TEMPLATE
@@ -222,7 +222,7 @@ class NodeItemNameConfirm(NodeBase):
                 sparse_vector = embeddings.get("sparse")[i]
 
                 # 构造Milvus混合搜索请求对象
-                reqs = create_hybird_search_requests(
+                reqs = create_hybrid_search_requests(
                     dense_vector=dense_vector,
                     sparse_vector=sparse_vector,
                     limit=5

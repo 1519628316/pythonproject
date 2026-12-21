@@ -36,7 +36,7 @@ def milvus_str_eq(field: str, value: str) -> str:
 
 
 # 构建Milvus混合搜索请求对象
-def create_hybird_search_requests(
+def create_hybrid_search_requests(
         dense_vector,
         sparse_vector,
         dense_params=None,
