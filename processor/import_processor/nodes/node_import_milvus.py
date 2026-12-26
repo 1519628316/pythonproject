@@ -222,8 +222,9 @@ class NodeImportMilvus(BaseNode):
 
         # 3. 主键回填：将Milvus生成的chunk_id回填到原始切片
         inserted_ids = insert_result.get('ids', [])
-        if inserted_ids:
-            for idx, item in enumerate(chunks_json_data):
-                item['chunk_id'] = str(inserted_ids[idx])
+        if insert_count != len(chunks_json_data) or len(inserted_ids) != len(chunks_json_data):
+            raise MilvusError("Milvus 未成功写入全部文档切片")
+        for item, chunk_id in zip(chunks_json_data, inserted_ids):
+            item['chunk_id'] = str(chunk_id)
 
         return chunks_json_data

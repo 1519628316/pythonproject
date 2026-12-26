@@ -1,4 +1,4 @@
-from typing import TypedDict, List
+from typing import TypedDict, List, Literal
 
 class QueryGraphState(TypedDict):
     """
@@ -7,6 +7,7 @@ class QueryGraphState(TypedDict):
     """
 
     session_id: str  # 会话ID
+    thread_id: str  # 单次查询的 LangGraph 检查点 ID
     message_id: str  # 消息ID
 
     original_query: str  # 用户原始问题
@@ -23,6 +24,13 @@ class QueryGraphState(TypedDict):
     # 生成过程中的数据
     prompt: str  # 组装好的 Prompt
     answer: str  # 最终生成的答案
+    answer_type: Literal["answer", "clarification", "not_found", "no_context"]
+    candidate_items: List[str]  # 供前端选择的候选商品
+    candidate_groups: dict[str, List[str]]  # 每个待确认名称对应的候选商品
+    selected_items: dict[str, str]  # 用户确认的商品名称对应关系
+    unmatched_items: List[str]  # 未匹配到商品的原始名称
+    references: list[dict]  # 带引用编号的文档来源
+    assistant_message_id: str  # 助手消息的 MongoDB ID
 
     # 辅助信息
     item_names: List[str]  # 提取出的商品名称

@@ -4,7 +4,7 @@ from typing import List, Dict, Any
 
 from bson import ObjectId
 from dotenv import load_dotenv
-from pymongo import MongoClient, ASCENDING
+from pymongo import MongoClient
 from tomlkit import document
 
 from tool.logger import logger
@@ -95,7 +95,14 @@ def save_chat_message(
         rewritten_query: str="",
         item_names:List[str]=None,
         image_urls:List[str]=None,
-        message_id:str=None
+        message_id:str=None,
+        answer_type: str | None = None,
+        references: List[Dict[str, Any]] | None = None,
+        candidate_items: List[str] | None = None,
+        candidate_groups: Dict[str, List[str]] | None = None,
+        unmatched_items: List[str] | None = None,
+        thread_id: str | None = None,
+        selected_items: Dict[str, str] | None = None,
 )-> str:
     """
     写入/更新单条会话记录到MongoDB
@@ -107,6 +114,13 @@ def save_chat_message(
     :param item_names: 关联的商品名称列表（可选，支持多商品，默认None）
     :param image_urls: 关联的图片URL列表（可选，默认None）
     :param message_id: 记录主键ID（可选，有值则更新，无值则新增）
+    :param answer_type: 助手回答类型
+    :param references: 答案引用来源
+    :param candidate_items: 待确认的商品列表
+    :param candidate_groups: 原始商品名称与候选列表的对应关系
+    :param unmatched_items: 未匹配的商品名称
+    :param thread_id: LangGraph 单次查询的检查点 ID
+    :param selected_items: 用户确认的商品名称对应关系
     :return
 
     : 插入/更新的记录唯一标识（新增返回ObjectId字符串，更新返回传入的message_id）
@@ -124,14 +138,27 @@ def save_chat_message(
         "image_urls": image_urls,
         "ts": ts,
     }
+    reply_metadata = {
+        "answer_type": answer_type,
+        "references": references,
+        "candidate_items": candidate_items,
+        "candidate_groups": candidate_groups,
+        "unmatched_items": unmatched_items,
+        "thread_id": thread_id,
+        "selected_items": selected_items,
+    }
+    document.update({key: value for key, value in reply_metadata.items() if value is not None})
 
     mongo_tool = get_history_mongo_tool()
     if message_id:
-        # 有message_id：执行更新操作（根据主键更新）
+        # 更新原消息时保留创建时间，避免商品确认后打乱会话顺序。
+        document.pop("ts")
         result = mongo_tool.chat_message.update_one(
-            {"_id": ObjectId(message_id)},  # 更新条件：主键匹配（需将字符串转为ObjectId类型）
-            {"$set": document}  # 更新操作：$set表示只更新指定字段，保留其他字段
+            {"_id": ObjectId(message_id), "session_id": session_id},
+            {"$set": document}
         )
+        if result.matched_count == 0:
+            raise ValueError("未找到当前会话中的待更新消息")
         # 更新操作返回传入的message_id作为标识
         return message_id
     else:
@@ -172,33 +199,40 @@ def update_message_item_names(ids: List[str], item_names: List[str]) -> int:
         return 0
 
 
-def get_recent_messages(session_id: str, limit: int = 10) -> List[Dict[str, Any]]:
+def get_recent_messages(
+        session_id: str,
+        limit: int = 10,
+        *,
+        offset: int = 0,
+        raise_on_error: bool = False,
+) -> List[Dict[str, Any]]:
     """
     查询指定会话的最近N条对话记录，返回原始字典格式
     结果按时间正序排列，可直接喂给LLM作为上下文
     :param session_id: 会话唯一标识，用于筛选指定会话的记录
     :param limit: 条数限制，默认返回最近10条
+    :param offset: 跳过最新的消息条数，用于历史分页
+    :param raise_on_error: 是否将数据库读取异常抛给调用方
     :return: 对话记录列表（字典格式），查询失败返回空列表
     """
     # 获取全局的HistoryMongoTool实例，使用单例模式
     mongo_tool = get_history_mongo_tool()
     try:
-        # 构造查询条件：仅查询指定session_id的记录
         query = {"session_id": session_id}
-
-        # 执行查询：按时间戳升序排序，限制返回条数
-        # find(query)：获取符合条件的游标（惰性加载，不立即查询）
-        # sort("ts", ASCENDING)：按ts字段升序（从旧到新），适配LLM上下文顺序
-        # limit(limit)：限制返回的最大条数
-        cursor = mongo_tool.chat_message.find(query).sort("ts", ASCENDING).limit(limit)
-        # 将游标转为列表，触发实际数据库查询，获取所有符合条件的文档
-        messages = list(cursor)
-        # 返回查询结果列表
+        # 先取最新 N 条，再按时间正序返回给模型。
+        cursor = mongo_tool.chat_message.find(query).sort("ts", -1)
+        if offset:
+            cursor = cursor.skip(offset)
+        messages = list(reversed(list(cursor.limit(limit))))
+        for message in messages:
+            if "_id" in message:
+                message["_id"] = str(message["_id"])
         return messages
     except Exception as e:
         # 捕获查询异常，记录错误日志
         logger.error(f"Error getting recent messages: {e}")
-        # 异常时返回空列表，避免上层处理None报错
+        if raise_on_error:
+            raise
         return []
 
 

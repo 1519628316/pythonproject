@@ -89,7 +89,10 @@ class NodeMDImg(BaseNode):
         if not md_path_obj.exists():
             raise FileProcessingError(message=f"MD文件{md_path_obj.name}不存在")
 
-        md_content = state['md_content']
+        md_content = state.get("md_content")
+        if not md_content:
+            md_content = md_path_obj.read_text(encoding="utf-8-sig")
+            state["md_content"] = md_content
 
         image_dir = md_path_obj.parent / "images"
 

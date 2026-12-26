@@ -1,9 +1,19 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
+from threading import Lock
+from uuid import uuid4
+
 from dotenv import load_dotenv
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.mongodb import MongoDBSaver
 from langgraph.constants import END
 from langgraph.graph import StateGraph
+from langgraph.types import Command
 
+from processor.query_processor.exceptions import QueryBusyError, QueryConflictError, QueryNotFoundError
 from processor.query_processor.nodes.node_answer_output import NodeAnswerOutput
 from processor.query_processor.nodes.node_item_name_confirm import NodeItemNameConfirm
+from processor.query_processor.nodes.node_item_selection import NodeItemSelection
 from processor.query_processor.nodes.node_rerank import NodeRerank
 from processor.query_processor.nodes.node_rrf import NodeRrf
 from processor.query_processor.nodes.node_search_embedding import NodeSearchEmbedding
@@ -11,6 +21,7 @@ from processor.query_processor.nodes.node_search_embedding_hyde import NodeSearc
 from processor.query_processor.nodes.node_web_search_mcp import NodeWebSearchMcp
 from processor.query_processor.state import QueryGraphState
 from tool.logger import logger
+from utils.mongo_history_utils import get_history_mongo_tool
 
 # 初始化环境变量（类加载前执行，保证全局生效）
 load_dotenv()
@@ -19,8 +30,19 @@ class KBQueryWorkflow:
     知识库查询工作流类
     封装LangGraph工作流的构建、编译、执行逻辑，支持自定义配置和多实例运行
     """
-    def __init__(self):
-        """初始化工作流：创建状态图、注册节点、定义路由规则"""
+    def __init__(self, checkpointer: BaseCheckpointSaver | None = None):
+        """初始化工作流并配置用于中断恢复的检查点存储。"""
+        if checkpointer is None:
+            mongo = get_history_mongo_tool()
+            checkpointer = MongoDBSaver(
+                client=mongo.client,
+                db_name=mongo.db_name,
+                checkpoint_collection_name="query_checkpoints",
+                writes_collection_name="query_checkpoint_writes",
+            )
+        self.checkpointer = checkpointer
+        self._lock = Lock()
+        self._active_threads: set[str] = set()
         # 1. 初始化LangGraph状态图
         self.workflow = StateGraph(QueryGraphState)
         # 2. 初始化所有业务节点（实例属性，支持多实例隔离）
@@ -35,6 +57,7 @@ class KBQueryWorkflow:
     def _init_nodes(self):
         """初始化所有业务节点（私有方法，封装节点创建逻辑）"""
         self.node_item_name_confirm = NodeItemNameConfirm()
+        self.node_item_selection = NodeItemSelection()
         self.node_search_embedding = NodeSearchEmbedding()
         self.node_search_embedding_hyde = NodeSearchEmbeddingHyde()
         self.node_web_search_mcp = NodeWebSearchMcp()
@@ -46,6 +69,7 @@ class KBQueryWorkflow:
         """注册所有节点到工作流（私有方法，统一管理节点注册）"""
         # 节点标识与实例属性名保持一致，便于维护
         self.workflow.add_node("node_item_name_confirm", self.node_item_name_confirm)  # 确认主体
+        self.workflow.add_node("node_item_selection", self.node_item_selection)  # 等待用户选择
         self.workflow.add_node("node_multi_search", lambda x: x)  # 虚拟节点：多路搜索分叉点（状态不变）
         self.workflow.add_node("node_search_embedding", self.node_search_embedding)  # 向量搜索
         self.workflow.add_node("node_search_embedding_hyde", self.node_search_embedding_hyde)  # 假设性答案向量搜索
@@ -60,25 +84,8 @@ class KBQueryWorkflow:
         # 普通函数替换：定义 def 函数名(state): return state 即可完全等价，优势是易扩展、易调试；
 
     def _route_after_item_name_confirm(self, state: QueryGraphState) -> str:
-        """主体名称确认后的条件路由函数"""
-        if state.get("answer"):
-            """
-            这主要发生在 node_item_name_confirm 节点无法直接确定唯一的商品型号，从而需要“反问用户”或“拒绝回答”的场景。
-            具体来说，有以下两种情况会导致 state 中直接出现 answer ，从而跳过后续的检索流程，直接输出：
-            1. 多选一（反问用户） ：
-            - 场景 ：用户问得太模糊（比如“华为P60”），系统发现数据库里有“华为P60 128G”和“华为P60 Art”两个型号，不足以直接确认。
-            - 处理 ：节点会生成一条反问句作为 answer ，例如：“您是想问以下哪个产品：华为P60 128G、华为P60 Art？请明确一下型号。”
-            - 结果 ：此时不需要去检索文档了，直接把这句话发给用户让他选。
-
-            2. 查无此人（拒绝回答） ：
-            - 场景 ：用户问了一个系统里压根没有的商品（比如“小米15”，库里只有华为的数据）。
-            - 处理 ：节点会生成一条拒绝句作为 answer ，例如：“抱歉，未找到相关产品，请提供准确型号以便我为您查询。”
-            - 结果 ：同样不需要后续检索，直接结束流程。
-            """
-            return "node_answer_output"
-
-        # 否则继续搜索流程
-        return "node_multi_search"
+        """有待输出的提示时先输出，否则进入检索。"""
+        return "node_answer_output" if state.get("answer") else "node_multi_search"
 
     def _setup_routes(self):
         """设置工作流路由规则"""
@@ -95,6 +102,18 @@ class KBQueryWorkflow:
             }
         )
 
+        # 确认提示先由输出节点保存，再进入无副作用的中断节点。
+        self.workflow.add_conditional_edges(
+            "node_answer_output",
+            lambda state: "node_item_selection" if state.get("answer_type") == "clarification" else END,
+            {"node_item_selection": "node_item_selection", END: END},
+        )
+        self.workflow.add_conditional_edges(
+            "node_item_selection",
+            self._route_after_item_name_confirm,
+            {"node_answer_output": "node_answer_output", "node_multi_search": "node_multi_search"},
+        )
+
         # 3. 并发执行搜索
         self.workflow.add_edge("node_multi_search", "node_search_embedding")
         self.workflow.add_edge("node_multi_search", "node_search_embedding_hyde")
@@ -109,28 +128,80 @@ class KBQueryWorkflow:
         self.workflow.add_edge("node_join", "node_rrf")
         self.workflow.add_edge("node_rrf", "node_rerank")
         self.workflow.add_edge("node_rerank", "node_answer_output")
-        self.workflow.add_edge("node_answer_output", END)
 
     def compile(self):
-        """编译工作流（公开方法，支持手动触发编译）"""
-        if not self._compiled_app:
-            self._compiled_app = self.workflow.compile()
-        return self._compiled_app
+        """编译带检查点存储的工作流，同一实例复用已编译的图。"""
+        with self._lock:
+            if self._compiled_app is None:
+                self._compiled_app = self.workflow.compile(checkpointer=self.checkpointer)
+            return self._compiled_app
 
-    def run(self, initial_state: QueryGraphState, stream: bool = False) -> QueryGraphState:
-        """
-        统一执行入口，支持切换invoke/stream
-        :param initial_state:  初始状态对象
-        :param stream: 是否是流式输出
-        :return: 执行完成后的状态对象
-        """
-        """"""
-        if not self._compiled_app:
-            self.compile()
+    def run(
+            self,
+            initial_state: QueryGraphState,
+            stream: bool = False,
+            stream_mode: str | list[str] = "updates",
+            *,
+            thread_id: str | None = None,
+    ) -> QueryGraphState | Iterator:
+        """开始独立查询；中断时可通过返回的 thread_id 恢复。"""
+        thread_id = thread_id or initial_state.get("thread_id") or uuid4().hex
+        return self._execute({**initial_state, "thread_id": thread_id}, thread_id, stream, stream_mode)
+
+    def resume(
+            self,
+            thread_id: str,
+            selections: str | dict[str, str],
+            stream: bool = False,
+            stream_mode: str | list[str] = "updates",
+            *,
+            session_id: str | None = None,
+    ) -> QueryGraphState | Iterator:
+        """确认商品并恢复原查询；传入 session_id 可校验会话归属。"""
+        if not thread_id:
+            raise ValueError("thread_id 不能为空")
+        return self._execute(Command(resume=selections), thread_id, stream, stream_mode, session_id)
+
+    @contextmanager
+    def _prepare_execution(self, graph_input, thread_id: str, session_id: str | None):
+        # 同一工作流实例中，每个 thread 同时只允许一次执行，避免重复确认。
+        with self._lock:
+            if thread_id in self._active_threads:
+                raise QueryBusyError("该查询正在执行，请勿重复提交")
+            self._active_threads.add(thread_id)
+        try:
+            app = self.compile()
+            config = {"configurable": {"thread_id": thread_id}}
+            snapshot = app.get_state(config)
+            if isinstance(graph_input, Command):
+                if not snapshot.values:
+                    raise QueryNotFoundError("没有可恢复的商品确认任务")
+                if session_id is not None and snapshot.values.get("session_id") != session_id:
+                    raise QueryNotFoundError("查询不属于当前会话")
+                if not snapshot.interrupts or "node_item_selection" not in snapshot.next:
+                    raise QueryConflictError("没有可恢复的商品确认任务")
+                # 先校验候选项，错误提交不会消耗原来的中断点。
+                selections = self.node_item_selection.validate_selection(
+                    snapshot.values["candidate_groups"], graph_input.resume
+                )
+                graph_input = Command(resume=selections)
+            elif snapshot.values:
+                raise QueryConflictError("thread_id 已存在，请为新查询使用新的 thread_id")
+            yield app, config, graph_input
+        finally:
+            with self._lock:
+                self._active_threads.remove(thread_id)
+
+    def _execute(self, graph_input, thread_id, stream, stream_mode, session_id=None):
         if stream:
-            return self._compiled_app.stream(initial_state)
-        else:
-            return self._compiled_app.invoke(initial_state)
+            def events():
+                with self._prepare_execution(graph_input, thread_id, session_id) as (app, config, prepared_input):
+                    yield from app.stream(prepared_input, config=config, stream_mode=stream_mode)
+
+            return events()
+
+        with self._prepare_execution(graph_input, thread_id, session_id) as (app, config, prepared_input):
+            return app.invoke(prepared_input, config=config)
 
 
 if __name__ == "__main__":

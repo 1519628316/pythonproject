@@ -26,7 +26,7 @@ class KBImportWorkflow:
         :return: 图实例
         """
         if self._compiled_graph is None:
-            return self.build_graph()
+            self._compiled_graph = self.build_graph()
 
         return self._compiled_graph
 

@@ -1,13 +1,12 @@
 from typing import Tuple, List, Dict, Any
 
-from ir_datasets.datasets.wikiclir import collection
 from langchain_core.messages import SystemMessage, HumanMessage
 from langchain_openai import ChatOpenAI
 from pymilvus import DataType
 
 from config.llm_config import lm_config
 from config.milvus_config import milvus_config
-from processor.import_processor import StateFieldError
+from processor.import_processor import StateFieldError, MilvusError
 from processor.import_processor.base import BaseNode
 from processor.import_processor.state import ImportGraphState
 from processor.prompt.item_name_recongnition import ITEM_NAME_USER_PROMPT_TEMPLATE, ITEM_NAME_SYSTEM_PROMPT
@@ -260,7 +259,7 @@ class NodeItemNameRecognition(BaseNode):
         """
         步骤 6: 将商品名称、文件标题、双向量持久化到 Milvus 向量数据库
         核心逻辑：
-            1. 客户端获取：获取单例 Milvus 客户端，连接失败则跳过
+            1. 客户端获取：获取单例 Milvus 客户端，连接失败则终止导入
             2. 集合初始化：无集合则创建（定义 Schema+索引），有集合则直接使用
             3. 幂等性处理：删除同名商品数据，避免重复存储
             4. 数据插入：构造符合 Schema 的数据，非空向量才添加
@@ -278,8 +277,7 @@ class NodeItemNameRecognition(BaseNode):
             # 1. 获取 Milvus 单例客户端，连接失败则直接返回
             milvus_client=get_milvus_client()
             if not milvus_client:
-                self.logger.warning("无法获取Milvus客户端(连接失败)，跳过数据保存")
-                return
+                raise MilvusError("无法获取 Milvus 客户端")
 
             # 2. 创建集合
             collection_name=milvus_config.item_name_collection
@@ -287,8 +285,7 @@ class NodeItemNameRecognition(BaseNode):
                 self._create_item_name_collection(collection_name,milvus_client)
 
             if not item_name:
-                self.logger.warning("商品名为空，跳过写入 item_name 集合")
-                return
+                raise MilvusError("商品名为空，无法写入商品名称集合")
 
             # 3. 幂等性处理：删除同名商品数据（避免重复存储）
             milvus_client.delete(
@@ -309,13 +306,14 @@ class NodeItemNameRecognition(BaseNode):
                 data["sparse_vector"] = sparse_vector
 
             # 5. 插入数据（传入列表支持批量插入，这里仅1条）
-            milvus_client.insert(collection_name=collection_name, data=[data])
+            inserted = milvus_client.insert(collection_name=collection_name, data=[data])
+            if inserted.get("insert_count") != 1:
+                raise MilvusError("商品名称向量未成功写入")
 
             # 6. 把商品名称存入state（供下游节点使用）
             state["item_name"] = item_name
-            # 捕获所有Milvus操作异常：连接中断、入库失败、索引错误等，不中断主流程
         except Exception as e:
-            self.logger.warning(f"数据存入Milvus失败，原因：{str(e)}", exc_info=True)
+            raise MilvusError("商品名称向量写入 Milvus 失败", cause=e) from e
 
     def _create_item_name_collection(self, collection_name, milvus_client):
         # 创建Schema(数据结构定义)

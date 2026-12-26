@@ -67,7 +67,7 @@ class NodeSearchEmbedding(NodeBase):
                 collection_name=collection_name,
                 reqs=reqs,
                 ranker_weights=(0.8,0.2),
-                output_fields=["chunk_id","content","item_name"]
+                output_fields=["chunk_id", "content", "item_name", "title", "file_title"]
             )
 
             #  LangGraph不需要返回完整的State，只需要返回一个包含需要更新字段的字典即可，部分状态更新

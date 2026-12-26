@@ -30,26 +30,20 @@ class NodeWebSearchMcp(NodeBase):
         docs = []
         # 如果没有查询内容，直接返回
         if query:
-            result = asyncio.run(self._mcp_call(query))
-            if result:
-                pages = json.loads(result.content[0].text).get("pages") or []
-                # 统一输出结构化结果，供后续 rerank/引用使用
-                # 每条：{title, url, snippet}
-
+            try:
+                result = asyncio.run(self._mcp_call(query))
+                pages = (json.loads(result.content[0].text).get("pages") or []) if result else []
                 for item in pages:
                     snippet = (item.get("snippet") or "").strip()
                     url = (item.get("url") or "").strip()
                     title = (item.get("title") or "").strip()
-                    if not snippet:
-                        continue
-                    docs.append({"title": title, "url": url, "snippet": snippet})
-
+                    if snippet:
+                        docs.append({"title": title, "url": url, "snippet": snippet})
                 logger.info("MCP 搜索结果: %s", docs)
+            except Exception:
+                logger.exception("联网搜索失败，继续使用知识库检索结果")
 
-        if docs:
-            return {"web_search_docs": docs}
-        # return state
-        return {}
+        return {"web_search_docs": docs}
 
     async def _mcp_call(self, query):
         search_mcp = MCPServerStreamableHttp(

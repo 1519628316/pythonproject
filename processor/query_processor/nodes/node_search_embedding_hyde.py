@@ -132,7 +132,7 @@ class NodeSearchEmbeddingHyde(NodeBase):
                 collection_name=collection_name,
                 reqs=reqs,
                 ranker_weights=(0.8, 0.2),
-                output_fields=["chunk_id", "content", "item_name"],
+                output_fields=["chunk_id", "content", "item_name", "title", "file_title"],
             )
 
             return res[0] if res else []

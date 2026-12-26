@@ -5,6 +5,9 @@
 """
 from abc import abstractmethod, ABC
 from typing import TypeVar
+
+from langgraph.errors import GraphInterrupt
+
 from tool.logger import logger
 
 T = TypeVar("T")  # 泛型状态类型
@@ -28,6 +31,8 @@ class NodeBase(ABC):
 
             return result
 
+        except GraphInterrupt:
+            raise
         except Exception as e:
             logger.error(f"{self.name} 执行失败: {e}")
             raise

@@ -57,7 +57,8 @@ class NodeItemNameConfirm(NodeBase):
         state["history"] = history
 
         # 步骤3：用户初始消息保存
-        message_id = save_chat_message(session_id, "user", original_query)
+        message_id = save_chat_message(session_id, "user", original_query, thread_id=state.get("thread_id"))
+        state["message_id"] = message_id
         logger.info(f"步骤3：用户消息已初始保存, ID: {message_id}")
 
         # 步骤4：提取信息
@@ -130,6 +131,8 @@ class NodeItemNameConfirm(NodeBase):
                 role = msg.get("role")
                 content = msg.get("text")
                 history_text += f"{role}: {content}\n"
+                if role == "user" and msg.get("rewritten_query") and msg.get("item_names"):
+                    history_text += f"已确认的查询: {msg['rewritten_query']}\n"
 
             # 3. 处理和动态拼接提示词
             # 为了把大括号当作 “普通字符” 保留下来，用双大括号 {{ 表示普通的左大括号 {，双大括号 }} 表示普通的右大括号 }。
@@ -206,8 +209,7 @@ class NodeItemNameConfirm(NodeBase):
 
         # 3. 校验Milvus客户端连接是否成功
         if not client:
-            logger.error("连接Milvus 失败")
-            return results
+            raise RuntimeError("连接 Milvus 失败，无法确认商品名称")
 
         # 4. 从环境变量中获取Milvus中存储商品名称向量的集合名
         collection_name = milvus_config.item_name_collection
@@ -243,6 +245,8 @@ class NodeItemNameConfirm(NodeBase):
                 # 初始化当前商品名的匹配结果列表，存储匹配到的商品名+对应相似度评分
                 matches = []
                 # 检验搜索结果是否有效（非空且包含数据，适配Milvus批量搜索格式）
+                if search_res is None:
+                    raise RuntimeError("Milvus 商品名称检索失败")
                 if search_res and len(search_res) > 0:
                     # 遍历当前商品名的Top5匹配结果（search_res[0]为该商品的独立搜索结果集）
                     # 结果是被包装到两层列表中了
@@ -265,135 +269,95 @@ class NodeItemNameConfirm(NodeBase):
                 })
             except Exception as e:
                 logger.error(f"查询商品名字 ‘{item_names[i]}’时出错:{e}")
+                raise
 
         return results
 
     def _step_6_align_item_names(self, query_results) -> dict:
-        """
-        6 根据Milvus搜索评分，逐个对齐step4提取的item_names，生成「确认商品名」和「候选商品名」
-        对齐规则（优先级a>b>c>d）：
-                a  如果只有一个匹配结果评分高于0.85 → 直接确认该商品名
-                b  如果多条匹配结果评分超过0.85 → 优先取与原始提取名相同的，无则取分数最高的
-                c  如果无0.85分以上结果 → 取分数≥0.6的最高前5个作为候选
-                d  如果无0.6分及以上结果 → 不返回任何商品名（确认+候选均为空）
-        :param query_results: 列表[字典] - step5的返回结果，每个商品名的搜索匹配数据（格式同step5返回值）
-        :return: 字典 - 商品名对齐结果，包含确认列表和候选列表，格式：
-                 {
-                     "confirmed_item_names": ["确认商品名1", "确认商品名2"],  # 去重后的确认商品名，无则空列表
-                     "options": ["候选商品名1", "候选商品名2", ...]          # 去重后的候选商品名，无则空列表
-                 }
-        """
-        # 1、初始化确认商品名列表（符合高置信度规则的商品名）
-        confirmed_item_names: List[str] = []
-        # 2、初始化候选商品名列表（低置信度，需用户确认的商品名）
-        options: List[str] = []
+        """根据匹配分数区分已确认商品、待确认候选和未匹配商品。"""
+        confirmed_item_names = []
+        candidate_groups = {}
+        unmatched_items = []
 
-        logger.info(f"步骤6：获得待处理的数据源：{query_results}")
+        for result in query_results:
+            extracted_name = result["extracted_name"]
+            # 同一商品可能出现多条结果，按最高分去重并降序排列。
+            scores = {}
+            for match in result.get("matches") or []:
+                name = match.get("item_name")
+                score = match.get("score")
+                if name and score is not None:
+                    scores[name] = max(score, scores.get(name, score))
 
-        for res in query_results:
-            # 提取原始的数据，商品名和匹配结果
-            extracted_name = (res.get("extracted_name", "") or "").strip()
+            ranked_names = sorted(scores, key=scores.get, reverse=True)
+            high = [name for name in ranked_names if scores[name] > 0.75]
+            candidates = [name for name in ranked_names if scores[name] >= 0.6]
+            normalized_name = "".join(extracted_name.split()).casefold()
+            exact = [name for name in high if "".join(name.split()).casefold() == normalized_name]
 
-            matches = res.get("matches", []) or []
+            if len(exact) == 1:
+                confirmed_item_names.append(exact[0])
+            elif len(high) == 1:
+                confirmed_item_names.append(high[0])
+            elif candidates:
+                candidate_groups[extracted_name] = (high or candidates)[:5]
+            else:
+                unmatched_items.append(extracted_name)
 
-            if not matches:
-                continue
-
-            # 筛选高置信度匹配结果
-            high = [m for m in matches if m.get("score", 0) > 0.75]
-
-            # 筛选中置信度匹配结果：评分大于等于0.6
-            mid = [m for m in matches if m.get("score", 0) >= 0.6]
-
-            # 优化 ab 所有评分高于0.85的都可以直接确认
-            if len(high) > 0:
-                for m in high:
-                    confirmed_item_names.append(m.get("item_name", ""))
-                continue
         return {
-            "confirmed_item_names": list(set(confirmed_item_names)),
-            "options": list(set(options))
+            "confirmed_item_names": list(dict.fromkeys(confirmed_item_names)),
+            "options": list(dict.fromkeys(name for names in candidate_groups.values() for name in names)),
+            "candidate_groups": candidate_groups,
+            "unmatched_items": unmatched_items,
         }
 
     def _step_7_check_confirmation(self, state, align_result, history):
-        """
-        7 检查step6对齐后的商品名状态，分3种分支更新state，并同步更新历史消息的商品名关联
-        :param state: 字典 - 原始会话状态，包含session_id/original_query等核心字段
-        :param align_result: 字典 - step6的对齐结果
-        :param history: 列表[字典] - 近期会话历史
-        :return: 字典 - 更新后的会话状态，包含item_names/answer
-        """
-        # 从对齐结果中提取确认商品名列表，无则空列表
+        """只有全部商品确认后才进入检索，否则返回结构化确认信息。"""
         confirmed = align_result.get("confirmed_item_names", [])
-        # 从对齐结果中提取候选商品名列表，无则空列表
         options = align_result.get("options", [])
+        groups = align_result.get("candidate_groups", {})
+        unmatched = align_result.get("unmatched_items", [])
 
-        # 分支A：有确认的商品名（高置性度，无需用户确认）
-        # todo 其实这实现方式还能更好
-        if confirmed:
-            # 收集历史消息中未关联商品名的消息ID（需批量更新关联）
-            ids_to_update = []
-            for msg in history:
-                if not msg.get("item_names"):  # 仅更新item_names为空的历史消息
-                    mid = msg.get("_id")  # 提取消息唯一ID
-                    if mid:
-                        ids_to_update.append(str(mid))  # 转为字符串，避免ID格式问题
+        state["item_names"] = confirmed
+        state["candidate_items"] = options
+        state["candidate_groups"] = groups
+        state["selected_items"] = {}
+        state["unmatched_items"] = unmatched
 
-                # 若存在需更新的消息ID，批量更新历史消息的商品名关联
+        if options:
+            questions = [f"「{name}」对应哪个商品：{'、'.join(names)}？" for name, names in groups.items()]
+            if unmatched:
+                questions.append(f"未找到「{'、'.join(unmatched)}」，请核对商品型号。")
+            state["answer"] = "请确认以下商品型号：\n" + "\n".join(questions)
+            state["answer_type"] = "clarification"
+        elif unmatched or not confirmed:
+            if unmatched:
+                state["answer"] = f"未找到相关产品：{'、'.join(unmatched)}。请提供准确型号以便我为您查询。"
+            else:
+                state["answer"] = "请提供您想查询的商品名称或型号。"
+            state["answer_type"] = "not_found"
+        else:
+            # 已确认的会话继续进入检索流程。
+            ids_to_update = [str(msg["_id"]) for msg in history if not msg.get("item_names") and msg.get("_id")]
             if ids_to_update:
                 update_message_item_names(ids_to_update, confirmed)
-
-                # 更新会话状态：设置确认商品名、改写后的查询
-            state["item_names"] = confirmed
             state["answer"] = ""
-            # 返回更新后的状态
-            return state
-        # 分支B：无确认商品名，但有候选商品名（中置信度，需用户明确）
-        if options:
-            # 候选商品名拼接为字符串，格式："商品1、商品2、商品3"
-            options_str = "、".join(options)
-            # 构造向用户确认的提示语
-            answer = f"您是想问以下哪个产品：{options_str}？请明确一下型号。"
-            # 更新会话状态：设置确认提示语、清空商品名列表
-            state["answer"] = answer
-            state["item_names"] = []
-            return state
+            state["answer_type"] = "answer"
 
-        # 分支C：无确认商品名，且无候选商品名（无匹配结果，需用户重新提供）
-        state["answer"] = "抱歉，未找到相关产品，请提供准确型号以便我为您查询。"
-        state["item_names"] = []
         return state
 
 
 
     def _step_8_write_history(self, state, session_id, rewritten_query, message_id):
-        """
-         8 把本次处理的核心信息（用户问题、助手答案、商品名、改写查询）写入MongoDB的会话历史
-         包含2个核心操作：1. 写入助手答案（若有）；2. 更新用户原始问题的关联信息
-         :param state: 字典 - step6更新后的会话状态，包含answer/item_names等字段
-         :param session_id: 字符串 - 会话唯一标识
-         :param rewritten_query: 字符串 - step3改写后的完整问题
-         :param message_id: 字符串 - 本次用户问题的消息唯一ID
-         :return:
-         """
-        # 若会话状态中有助手答案（分支B/C），写入助手消息到历史
-        if state.get("answer"):
-            save_chat_message(
-                session_id=session_id,  # 会话ID，关联所属会话
-                role="assistant",  # 消息角色：助手
-                text=state["answer"],  # 消息内容：向用户确认的提示语/无结果提示语
-                rewritten_query="",  # 助手消息无需改写查询，设为空
-                item_names=state.get("item_names", [])  # 关联的商品名列表（分支B/C均为空）
-            )
-
-        # 强制更新本次用户原始问题的关联信息（核心：补充改写查询、商品名）
+        """更新用户消息，助手消息由答案输出节点统一保存。"""
         save_chat_message(
             session_id=session_id,  # 会话ID，关联所属会话
             role="user",  # 消息角色：用户
             text=state["original_query"],  # 消息内容：用户原始查询
             rewritten_query=rewritten_query,  # 补充step3改写后的完整问题
             item_names=state.get("item_names", []),  # 补充关联的商品名列表
-            message_id=message_id  # 消息ID，指定更新已存在的用户消息（而非新增）
+            message_id=message_id,  # 消息ID，指定更新已存在的用户消息
+            thread_id=state.get("thread_id"),
         )
 
         # 返回最终会话状态，供下游节点使用
