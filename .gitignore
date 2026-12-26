@@ -3,3 +3,4 @@
 *.sage.py
 
 resource
+__pycache__
